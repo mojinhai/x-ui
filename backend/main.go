@@ -7,7 +7,6 @@ import (
 	"log"
 	"net"
 	"os"
-	"strings"
 	"time"
 	// 服务器上可能没有安装时区数据
 	_ "time/tzdata"
@@ -22,15 +21,19 @@ import (
 	"x-ui/backend/web"
 )
 
+// Version 在发布构建时用 -ldflags "-X main.Version=..." 覆盖
+var Version = "dev"
+
 func main() {
-	if len(os.Args) > 1 && !strings.HasPrefix(os.Args[1], "-") {
-		os.Exit((&command.Runner{Out: os.Stdout, Err: os.Stderr}).Run(os.Args[1:]))
+	if len(os.Args) < 2 || os.Args[1] != "run" {
+		os.Exit((&command.Runner{In: os.Stdin, Out: os.Stdout, Err: os.Stderr, Version: Version}).Run(os.Args[1:]))
 	}
-	flag.Usage = func() { fmt.Fprint(os.Stderr, command.Usage) }
-	dir := flag.String("dir", config.DefaultDir, "配置目录，面板的配置文件、数据库等都存放在这里")
-	flag.Parse()
-	if flag.NArg() > 0 {
-		flag.Usage()
+	flags := flag.NewFlagSet("run", flag.ExitOnError)
+	flags.Usage = func() { fmt.Fprint(os.Stderr, command.Usage) }
+	dir := flags.String("dir", config.DefaultDir, "")
+	_ = flags.Parse(os.Args[2:])
+	if flags.NArg() > 0 {
+		flags.Usage()
 		os.Exit(2)
 	}
 	gin.SetMode(gin.ReleaseMode)
@@ -75,27 +78,29 @@ func main() {
 
 	coreStatus := service.NewCoreStatusStore()
 	r, err := router.New(router.Deps{
-		Users:      users,
-		Tokens:     service.NewTokenService(secret, 7*24*time.Hour),
-		Limiter:    service.NewLoginLimiter(5, 15*time.Minute, 15*time.Minute),
-		Nodes:      service.NewNodeService(db),
-		Groups:     service.NewNodeGroupService(db),
-		Plans:      service.NewPlanService(db, utcNow),
-		Inbounds:   service.NewInboundService(db),
-		DNS:        service.NewDNSAccountService(db),
-		Certs:      service.NewCertificateService(db, worker, utcNow),
-		NodeStatus: service.NewNodeStatusStore(),
-		CoreSync:   service.NewCoreSyncService(db, users, coreStatus),
-		CoreStatus: coreStatus,
-		Subs:       service.NewSubscriptionService(db, users),
-		Settings:   settings,
-		WebCert:    webCert,
-		Pages:      web.Files(),
+		Users:        users,
+		Tokens:       service.NewTokenService(secret, 7*24*time.Hour),
+		Limiter:      service.NewLoginLimiter(5, 15*time.Minute, 15*time.Minute),
+		Nodes:        service.NewNodeService(db),
+		Groups:       service.NewNodeGroupService(db),
+		Plans:        service.NewPlanService(db, utcNow),
+		Inbounds:     service.NewInboundService(db),
+		DNS:          service.NewDNSAccountService(db),
+		Certs:        service.NewCertificateService(db, worker, utcNow),
+		NodeStatus:   service.NewNodeStatusStore(),
+		CoreSync:     service.NewCoreSyncService(db, users, coreStatus),
+		CoreStatus:   coreStatus,
+		CoreReleases: service.NewCoreReleaseService(service.XrayReleasesURL, time.Now),
+		Subs:         service.NewSubscriptionService(db, users),
+		Settings:     settings,
+		WebCert:      webCert,
+		Version:      Version,
+		Pages:        web.Files(),
 	})
 	if err != nil {
 		log.Fatal(err)
 	}
-	log.Printf("配置目录 %s，监听 %s", cfg.Dir, cfg.Web.Listen)
+	log.Printf("x-ui 面板 %s 启动，配置目录 %s，监听 %s", Version, cfg.Dir, cfg.Web.Listen)
 	l, err := net.Listen("tcp", cfg.Web.Listen)
 	if err != nil {
 		log.Fatal(err)

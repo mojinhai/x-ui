@@ -1,6 +1,7 @@
 package config
 
 import (
+	"errors"
 	"os"
 	"path/filepath"
 	"strings"
@@ -110,5 +111,62 @@ func TestLoadInvalid(t *testing.T) {
 				t.Fatalf("应返回带文件路径的错误，得到 %v", err)
 			}
 		})
+	}
+}
+
+func TestOpenRejectsLegacyDatabase(t *testing.T) {
+	d := Database{Type: SQLite, Path: filepath.Join(t.TempDir(), "x-ui.db")}
+	db, err := d.Open()
+	if err != nil {
+		t.Fatalf("空数据库应能打开: %v", err)
+	}
+	if err := db.Exec("CREATE TABLE inbounds (id integer PRIMARY KEY, stream_settings text)").Error; err != nil {
+		t.Fatal(err)
+	}
+	if _, err := d.Open(); !errors.Is(err, errLegacyDB) {
+		t.Fatalf("应拒绝旧版数据库，实际 %v", err)
+	}
+}
+
+func TestSetListen(t *testing.T) {
+	for name, c := range map[string]struct{ conf, want string }{
+		"保留注释和其他内容": {
+			"# 说明\n[web]\n# listen = :1\nlisten=127.0.0.1:1\n\n[database]\ntype = mysql\npassword = a#b;c=d\n",
+			"# 说明\n[web]\n# listen = :1\nlisten = :2\n\n[database]\ntype = mysql\npassword = a#b;c=d\n",
+		},
+		"没有写监听地址":  {"[web]\n[acme]\n", "[web]\nlisten = :2\n[acme]\n"},
+		"没有 web 段": {"[database]\ntype = sqlite", "[database]\ntype = sqlite\n[web]\nlisten = :2\n"},
+		"空文件":      {"", "\n[web]\nlisten = :2\n"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			dir := writeConf(t, c.conf)
+			cfg, err := Load(dir)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := cfg.SetListen(":2"); err != nil {
+				t.Fatal(err)
+			}
+			got, err := os.ReadFile(filepath.Join(dir, FileName))
+			if err != nil || string(got) != c.want {
+				t.Fatalf("%q %v", got, err)
+			}
+			if left, _ := os.ReadDir(dir); len(left) != 1 {
+				t.Errorf("留下了临时文件: %v", left)
+			}
+		})
+	}
+
+	// 按行修改识别不了的写法不改动文件
+	const odd = "[web]\nlisten : :1\n"
+	dir := writeConf(t, odd)
+	cfg, err := Load(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	err = cfg.SetListen(":2")
+	got, _ := os.ReadFile(filepath.Join(dir, FileName))
+	if err == nil || string(got) != odd {
+		t.Fatalf("%q %v", got, err)
 	}
 }
